@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>成績通知書</title>
+
+    <!-- フォント（必ず link タグ + crossorigin="anonymous"） -->
+    <link rel="stylesheet" crossorigin="anonymous" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&family=Noto+Sans+JP:wght@400;500;700;900&family=Noto+Serif+JP:wght@400;700;900&display=swap">
+
+    <!-- ライブラリ（バージョン固定） -->
+    <script src="https://cdn.tailwindcss.com/3.4.16"></script>
+    <script src="https://unpkg.com/lucide@0.344.0"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html-to-image/1.11.11/html-to-image.min.js"></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['"Noto Sans JP"', 'sans-serif'],
+                        serif: ['"Noto Serif JP"', 'serif'],
+                    },
+                    colors: {
+                        school: {
+                            50: '#f0f9ff',
+                            100: '#e0f2fe',
+                            200: '#bae6fd',
+                            300: '#7dd3fc',
+                            400: '#38bdf8',
+                            500: '#0ea5e9',
+                            600: '#0284c7',
+                            700: '#0369a1',
+                            800: '#075985',
+                            900: '#0c4a6e',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        :root { --page-w: 794px; --page-h: 1123px; }
+        body { font-family: 'Noto Sans JP', sans-serif; overflow: hidden; background-color: #f1f5f9; margin: 0; }
+        
+        .pdf-page { width: var(--page-w); height: var(--page-h); box-sizing: border-box; background-color: white; position: relative; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.15); flex-shrink: 0; transform-origin: top left; overflow: hidden; color: #334155; }
+        /* プレビューコンテナ — grid で完全中央配置（flex 禁止、複数ページ対応） */
+        .preview-wrapper { display: grid; place-items: start center; padding: 20px 0; gap: 20px; width: 100%; min-height: 100%; }
+        .scrollbar-hide::-webkit-scrollbar { display: none; }
+        .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+        input:focus, textarea:focus, select:focus { outline: none; border-color: #0ea5e9; background-color: #fff; box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.2); }
+        .input-group { display: flex; flex-direction: column; gap: 0.25rem; }
+        .label-text { font-size: 10px; font-weight: 900; color: #64748b; text-transform: uppercase; letter-spacing: 0.1em; padding-left: 0.25rem; }
+        /* フローティングズーム（preview-container基準） */
+        .floating-zoom { position: absolute; z-index: 40; bottom: 16px; left: 16px; opacity: 0.4; transition: opacity 0.2s ease; }
+        .floating-zoom:hover { opacity: 1; }
+        /* PDF生成オーバーレイ（半透明） */
+        .pdf-overlay { position: absolute; inset: 0; z-index: 50; display: none; place-items: center; background: rgba(15, 23, 42, 0.75); backdrop-filter: blur(6px); }
+        .pdf-overlay.active { display: grid; }
+        .pdf-spinner { width: 40px; height: 40px; border: 4px solid rgba(255,255,255,0.3); border-top-color: #fff; border-radius: 50%; animation: spin 0.8s linear infinite; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        /* レスポンシブ: 768px 以下で縦並び */
+        @media (max-width: 767px) {
+            #main-app-shell { flex-direction: column !important; }
+            #left-pane { width: 100% !important; height: auto !important; max-height: 45vh; order: 2; border-right: none !important; border-top: 1px solid #e2e8f0; }
+            #right-pane { order: 1; flex: 1; min-height: 0; }
+        }
+
+        /* 背景透かしロゴ用 */
+        .watermark {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            opacity: 0.03;
+            pointer-events: none;
+            z-index: 0;
+        }
+    </style>
+</head>
+<body class="h-screen flex flex-col">
+
+    <!-- 通知エリア -->
+    <div id="notification" class="fixed top-6 left-1/2 -translate-x-1/2 z-[2000] flex items-center gap-3 px-6 py-3 rounded-2xl shadow-2xl bg-slate-900 text-white hidden text-sm font-bold tracking-tight">
+        <i id="notification-icon" data-lucide="check-circle" class="w-5 h-5 text-green-400"></i>
+        <span id="notification-message">メッセージ</span>
+    </div>
+
+    <!-- メインアプリ -->
+    <div id="main-app-shell" class="flex flex-row flex-1 overflow-hidden">
+
+        <!-- 左ペイン: 入力フォーム -->
+        <aside id="left-pane" class="w-[380px] h-full bg-slate-50 overflow-y-auto p-5 flex-none border-r border-slate-200 shadow-2xl z-20 scrollbar-hide text-slate-700">
+            <!-- 操作ボタン群（1行） -->
+            <div class="flex items-center gap-2 mb-6">
+                <input type="file" id="fileInput" accept=".pdf" class="hidden">
+                <button id="btn-open-newtab" class="p-1.5 text-slate-400 hover:text-school-600 transition-all shrink-0 bg-white border border-slate-200 rounded-md shadow-sm" title="別タブで開く">
+                    <i data-lucide="external-link" class="w-4 h-4"></i>
+                </button>
+                <button id="btn-upload-trigger" class="px-3 py-1.5 bg-white border border-slate-200 text-slate-600 rounded-md shadow-sm font-bold text-[11px] hover:bg-slate-50 transition-all whitespace-nowrap">PDF読込</button>
+                <button id="btn-copy-code" class="px-3 py-1.5 bg-white border border-slate-200 text-slate-600 rounded-md shadow-sm font-bold text-[11px] hover:bg-slate-50 transition-all whitespace-nowrap">コードコピー</button>
+                <button id="btn-download" class="bg-school-600 text-white px-4 py-1.5 rounded-md shadow-md font-bold text-[11px] hover:bg-school-700 transition-all active:scale-95 whitespace-nowrap ml-auto">
+                    <span id="downloadBtnText">PDF保存</span>
+                </button>
+            </div>
+
+            <div id="form-container" class="space-y-6">
+                <!-- 基本情報 -->
+                <section class="space-y-4 bg-white p-4 rounded-xl shadow-sm border border-slate-200">
+                    <h3 class="text-[11px] font-black text-school-600 uppercase tracking-widest flex items-center gap-2 border-b border-slate-100 pb-2"><i data-lucide="file-text" class="w-3.5 h-3.5"></i> 基本情報</h3>
+                    
+                    <div class="input-group"><label class="label-text">タイトル</label><input type="text" data-field="documentTitle" class="field-input w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-800"></div>
+                    <div class="input-group"><label class="label-text">学校名</label><input type="text" data-field="schoolName" class="field-input w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"></div>
+                    
+                    <div class="grid grid-cols-2 gap-3">
+                        <div class="input-group"><label class="label-text">学期</label><input type="text" data-field="term" class="field-input w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"></div>
+                        <div class="input-group"><label class="label-text">発行日</label><input type="text" data-field="issueDate" class="field-input w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"></div>
+                    </div>
+                    
+                    <div class="grid grid-cols-2 gap-3">
+                        <div class="input-group"><label class="label-text">学生名</label><input type="text" data-field="studentName" class="field-input w-full p-2 bg-school-50 border border-school-200 rounded-lg text-sm font-bold text-school-800"></div>
+                        <div class="input-group"><label class="label-text">学籍番号</label><input type="text" data-field="studentId" class="field-input w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono"></div>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-3">
+                        <div class="input-group"><label class="label-text">担任名</label><input type="text" data-field="teacherName" class="field-input w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"></div>
+                        <div class="input-group"><label class="label-text">出席率</label><input type="text" data-field="attendanceRate" class="field-input w-full p-2 bg-amber-50 border border-amber-200 rounded-lg text-xs font-bold text-amber-700"></div>
+                    </div>
+                </section>
+
+                <!-- 成績 -->
+                <section class="space-y-4 bg-white p-4 rounded-xl shadow-sm border border-slate-200">
+                    <div class="flex items-center justify-between border-b border-slate-100 pb-2">
+                        <h3 class="text-[11px] font-black text-school-600 uppercase tracking-widest flex items-center gap-2"><i data-lucide="bar-chart-2" class="w-3.5 h-3.5"></i> 成績</h3>
+                    </div>
+                    
+                    <div id="items-container" class="space-y-4"></div>
+                    
+                    <button id="btn-add-item" class="w-full text-[11px] bg-slate-50 text-school-600 border border-slate-200 px-3 py-2.5 rounded-lg font-bold hover:bg-school-50 flex items-center justify-center gap-1.5 transition-colors"><i data-lucide="plus-circle" class="w-3.5 h-3.5"></i> 科目を追加する</button>
+                </section>
+
+                <!-- 先生からひと言 -->
+                <section class="space-y-4 bg-white p-4 rounded-xl shadow-sm border border-slate-200 mb-8">
+                    <h3 class="text-[11px] font-black text-school-600 uppercase tracking-widest flex items-center gap-2 border-b border-slate-100 pb-2"><i data-lucide="message-square" class="w-3.5 h-3.5"></i> 先生からひと言</h3>
+                    <div class="input-group">
+                        <textarea data-field="teacherComment" class="field-input w-full p-3 bg-slate-50 border border-slate-200 rounded-lg text-[13px] min-h-[120px] resize-none leading-relaxed placeholder-slate-300" placeholder="今学期の総評や、次学期への期待などを入力してください"></textarea>
+                    </div>
+                </section>
+            </div>
+        </aside>
+
+        <!-- リサイズハンドル -->
+        <div id="resize-handle" class="w-1.5 cursor-col-resize bg-transparent relative z-30 shrink-0 transition-colors hover:bg-school-400">
+            <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-0.5 h-10 bg-slate-300 rounded"></div>
+        </div>
+
+        <!-- 右ペイン: プレビュー -->
+        <div id="right-pane" class="flex-1 flex flex-col overflow-hidden bg-slate-300 relative">
+            <main id="preview-container" class="flex-1 overflow-auto bg-slate-300 relative">
+                <!-- PDF生成オーバーレイ -->
+                <div id="pdf-overlay" class="pdf-overlay">
+                    <div class="flex flex-col items-center gap-4">
+                        <div class="pdf-spinner border-t-school-500"></div>
+                        <p class="text-white font-bold text-sm tracking-wide">PDF生成中...</p>
+                    </div>
+                </div>
+                
+                <div class="preview-wrapper">
+                    <div class="capture-area-container" style="position: relative;">
+                        <!-- プレビュー本体 -->
+                        <div class="pdf-page relative" data-page="0">
+                            <!-- 透かしロゴ -->
+                            <i data-lucide="graduation-cap" class="watermark w-96 h-96 text-school-800"></i>
+                            
+                            <div class="page-inner flex flex-col h-full py-[50px] px-[60px] relative z-10">
+                                
+                                <!-- ヘッダー情報 -->
+                                <div class="flex items-start justify-between mb-8 border-b-2 border-slate-800 pb-4">
+                                    <div>
+                                        <div class="text-[14px] font-bold text-slate-500 mb-1" data-view="schoolName"></div>
+                                        <h1 class="text-[32px] font-black text-slate-800 tracking-[0.2em]" data-view="documentTitle"></h1>
+                                    </div>
+                                    <div class="text-right">
+                                        <div class="flex items-center justify-end gap-3 mb-2">
+                                            <span class="text-[13px] font-bold bg-slate-100 px-3 py-1 rounded text-slate-700" data-view="term"></span>
+                                            <span class="text-[13px] text-slate-500" data-view="issueDate"></span>
+                                        </div>
+                                        <div class="text-[13px] text-slate-600 mt-2">学籍番号: <span class="font-mono text-[14px] font-bold text-slate-800 ml-1" data-view="studentId"></span></div>
+                                    </div>
+                                </div>
+
+                                <!-- 学生名・担任・出席率 -->
+                                <div class="flex items-end justify-between mb-6 px-2">
+                                    <div class="flex items-end gap-2">
+                                        <span class="text-[28px] font-bold text-slate-900 border-b border-slate-400 pb-1 min-w-[300px]" data-view="studentName"></span>
+                                        <span class="text-[16px] text-slate-600 pb-2">様</span>
+                                    </div>
+                                    <div class="flex flex-col gap-3">
+                                        <div class="flex items-center justify-end gap-2">
+                                            <span class="text-[13px] text-slate-500 w-16">担任印</span>
+                                            <div class="w-16 h-16 rounded-full border border-red-300 flex items-center justify-center relative">
+                                                <div class="text-[16px] font-serif text-red-500 opacity-60 transform -rotate-12" data-view="teacherName"></div>
+                                            </div>
+                                        </div>
+                                        <div class="flex items-center gap-3 bg-school-50 px-4 py-2 rounded-lg border border-school-100">
+                                            <span class="text-[13px] font-bold text-school-700 flex items-center gap-1"><i data-lucide="percent" class="w-4 h-4"></i> 出席率</span>
+                                            <span class="text-[20px] font-black text-school-800" data-view="attendanceRate"></span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <!-- 成績テーブル -->
+                                <div class="flex-grow flex flex-col min-h-0 mb-6">
+                                    <div class="w-full border-2 border-slate-800 rounded-xl overflow-hidden flex-grow flex flex-col bg-white">
+                                        <!-- テーブルヘッダー -->
+                                        <div class="bg-slate-800 flex font-bold text-white text-center text-[14px] py-2.5 shrink-0 tracking-widest">
+                                            <div class="w-1/4 border-r border-slate-600 px-2 flex items-center justify-center shrink-0 whitespace-nowrap">科目</div>
+                                            <div class="w-24 border-r border-slate-600 px-2 flex items-center justify-center shrink-0 whitespace-nowrap">評価</div>
+                                            <div class="flex-1 px-2 flex items-center justify-center shrink-0 whitespace-nowrap">コメント</div>
+                                        </div>
+                                        <!-- テーブルボディ（動的生成） -->
+                                        <div id="items-container-preview" class="flex-grow flex flex-col density-gap">
+                                            <!-- JSで生成 -->
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <!-- 先生からひと言 -->
+                                <div class="relative mt-2 border-2 border-slate-800 rounded-xl p-6 min-h-[160px] density-pad shrink-0 bg-white">
+                                    <div class="absolute -top-4 left-6 bg-white px-3 font-bold text-slate-800 flex items-center gap-2 text-[15px]">
+                                        <i data-lucide="message-square" class="w-5 h-5 text-school-600"></i> 先生からひと言
+                                    </div>
+                                    <div class="text-[15px] leading-[2.0] text-slate-700 whitespace-pre-wrap pt-2 pl-2" data-view="teacherComment"></div>
+                                </div>
+                                
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </main>
+
+            <!-- ズームコントロール -->
+            <div class="floating-zoom">
+                <div class="flex items-center bg-white/90 backdrop-blur-md rounded-xl p-1 gap-0.5 border shadow-lg">
+                    <button id="btn-zoom-out" class="p-1.5 hover:bg-slate-100 rounded-lg text-slate-600 transition-all"><i data-lucide="minus" class="w-4 h-4"></i></button>
+                    <button id="btn-zoom-fit" class="p-1.5 hover:bg-slate-100 rounded-lg text-slate-600 transition-all"><i data-lucide="maximize" class="w-4 h-4"></i></button>
+                    <button id="btn-zoom-in" class="p-1.5 hover:bg-slate-100 rounded-lg text-slate-600 transition-all"><i data-lucide="plus" class="w-4 h-4"></i></button>
+                    <div id="zoom-level-text" class="px-2 text-[11px] font-black text-slate-500 min-w-[45px] text-center uppercase tracking-tighter">100%</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script id="main-script">
+        (function () {
+            "use strict";
+            const APP_ID = "report-card-v1";
+            const RECOVERY_KEY = "__SCRES_RECOVERY_PAYLOAD__";
+
+            function safeBase64Encode(str) {
+                return btoa(encodeURIComponent(str).replace(/%([0-9A-F]{2})/g, (_, p1) => String.fromCharCode('0x' + p1)));
+            }
+            function safeBase64Decode(str) {
+                return decodeURIComponent(atob(str).split('').map(c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join(''));
+            }
+
+            // 状態管理
+            let state = {
+                documentTitle: "成績通知書",
+                schoolName: "さくら国際日本語学校",
+                term: "2025年度 秋学期",
+                issueDate: new Date().toLocaleDateString('ja-JP', { year: 'numeric', month: 'long', day: 'numeric' }),
+                studentName: "マリア・ガルシア",
+                studentId: "25-A-0128",
+                teacherName: "山田 はなこ",
+                attendanceRate: "95%",
+                items: [
+                    { subject: "聴解", grade: "A", note: "日常会話はほぼ完全に理解できています。ニュースなど少し速い日本語にも慣れてきました。" },
+                    { subject: "読解", grade: "B", note: "漢字の読みで少し苦戦していますが、文章の全体的な意味はしっかり掴めています。" },
+                    { subject: "会話", grade: "S", note: "クラスでも積極的に発言し、自然な表現が使えています。素晴らしいです。" },
+                    { subject: "発表", grade: "A", note: "スピーチの準備が丁寧で、クラスメイトにも分かりやすい素晴らしい発表でした。" },
+                    { subject: "作文", grade: "B", note: "文法ミスは減りました。これからは「～ので」「～のに」など複雑な表現に挑戦しましょう。" },
+                    { subject: "毎日の様子", grade: "A", note: "宿題も忘れず、いつも真面目に、そして楽しく授業に取り組んでいます。" }
+                ],
+                teacherComment: "今学期は本当によく頑張りましたね！特に会話の力が大きく伸び、自信を持って日本語を話している姿が印象的でした。\n春休みも日本のドラマやアニメなどを見て、楽しく日本語に触れ続けてください。\n次の学年でのさらなる活躍を期待しています！"
+            };
+
+            /* __INJECTED_DATA_START__ */ /* __INJECTED_DATA_END__ */
+
+            // 用紙サイズ定数テーブル
+            const PAGE_SIZES = {
+                A4: { w: 794,  h: 1123, label: 'A4 (210×297mm)', pdf: 'a4',  orient: 'p', mmW: 210, mmH: 297 },
+            };
+            let currentPageSize = PAGE_SIZES.A4;
+            let currentScale = 1.0;
+
+            function init() {
+                if (typeof lucide !== 'undefined') lucide.createIcons();
+                const pending = sessionStorage.getItem(RECOVERY_KEY);
+                if (pending) {
+                    try { const p = JSON.parse(pending); if (p.data) state = { ...state, ...p.data }; sessionStorage.removeItem(RECOVERY_KEY); } catch (e) { }
+                } else if (typeof __EMBEDDED_DATA__ !== 'undefined') {
+                    state = { ...state, ...__EMBEDDED_DATA__ };
+                }
+                
+                attachEventListeners();
+                setupResizeHandle();
+                syncFormInputs();
+                renderItemsForm();
+                updatePreview();
+                setTimeout(fitToScreen, 200);
+            }
+
+            function attachEventListeners() {
+                document.querySelectorAll('.field-input:not(.item-field)').forEach(input => {
+                    input.addEventListener('input', (e) => { 
+                        const f = e.target.dataset.field; 
+                        if (f) { state[f] = e.target.value; updatePreviewField(f); } 
+                        if (e.target.tagName === 'TEXTAREA') {
+                            e.target.style.height = 'auto';
+                            e.target.style.height = e.target.scrollHeight + 'px';
+                            autoAdjustDensity();
+                        }
+                    });
+                });
+                document.getElementById('btn-upload-trigger').addEventListener('click', () => document.getElementById('fileInput').click());
+                document.getElementById('fileInput').addEventListener('change', handleFileUpload);
+                document.getElementById('btn-download').addEventListener('click', handleDownloadPDF);
+                document.getElementById('btn-copy-code').addEventListener('click', handleCopyCode);
+                document.getElementById('btn-zoom-in').addEventListener('click', () => adjustZoom(Math.min(currentScale + 0.1, 2)));
+                document.getElementById('btn-zoom-out').addEventListener('click', () => adjustZoom(Math.max(currentScale - 0.1, 0.3)));
+                document.getElementById('btn-zoom-fit').addEventListener('click', fitToScreen);
+                document.getElementById('btn-add-item').addEventListener('click', () => { 
+                    state.items.push({ subject: "", grade: "", note: "" }); 
+                    renderItemsForm(); 
+                    updatePreview(); 
+                });
+                document.getElementById('btn-open-newtab').addEventListener('click', handleOpenNewTab);
+                window.addEventListener('resize', () => { fitToScreen(); autoAdjustDensity(); });
+            }
+
+            // リサイズハンドルの設定
+            function setupResizeHandle() {
+                const handle = document.getElementById('resize-handle');
+                const leftPane = document.getElementById('left-pane');
+                let isDragging = false;
+                let startX, startWidth;
+
+                const defaultWidth = leftPane.offsetWidth;
+
+                const startDrag = (e) => {
+                    if (window.innerWidth <= 767) return;
+                    isDragging = true;
+                    startX = e.type.includes('mouse') ? e.pageX : e.touches[0].pageX;
+                    startWidth = leftPane.offsetWidth;
+                    handle.classList.add('bg-school-400');
+                    document.body.style.cursor = 'col-resize';
+                    document.body.style.userSelect = 'none';
+                };
+
+                const onDrag = (e) => {
+                    if (!isDragging) return;
+                    const currentX = e.type.includes('mouse') ? e.pageX : e.touches[0].pageX;
+                    const diff = currentX - startX;
+                    const newWidth = Math.max(defaultWidth, Math.min(startWidth + diff, window.innerWidth * 0.7));
+                    leftPane.style.width = `${newWidth}px`;
+                    fitToScreen();
+                };
+
+                const stopDrag = () => {
+                    if (!isDragging) return;
+                    isDragging = false;
+                    handle.classList.remove('bg-school-400');
+                    document.body.style.cursor = '';
+                    document.body.style.userSelect = '';
+                };
+
+                handle.addEventListener('mousedown', startDrag);
+                handle.addEventListener('touchstart', startDrag, { passive: true });
+                window.addEventListener('mousemove', onDrag);
+                window.addEventListener('touchmove', onDrag, { passive: true });
+                window.addEventListener('mouseup', stopDrag);
+                window.addEventListener('touchend', stopDrag);
+            }
+
+            // 科目（items）のフォーム動的レンダリング
+            function renderItemsForm() {
+                const c = document.getElementById('items-container');
+                c.innerHTML = '';
+                state.items.forEach((item, i) => {
+                    const block = document.createElement('div');
+                    block.className = 'p-3 bg-slate-50 border border-slate-200 rounded-lg relative group space-y-2';
+
+                    block.innerHTML = `
+                        <div class="flex items-center gap-2">
+                            <input type="text" placeholder="科目名" value="${item.subject}" class="item-field flex-1 p-2 bg-white border border-slate-200 rounded text-[13px] font-bold" data-idx="${i}" data-key="subject">
+                            <input type="text" placeholder="評価" value="${item.grade}" class="item-field w-16 p-2 bg-white border border-slate-200 rounded text-[13px] font-bold text-center" data-idx="${i}" data-key="grade">
+                            <button class="btn-del-item text-slate-400 hover:text-red-500 p-1.5 bg-white border border-slate-200 rounded transition-colors" data-idx="${i}" title="この科目を削除"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                        </div>
+                        <textarea placeholder="コメント（空欄も可）" class="item-field w-full p-2 bg-white border border-slate-200 rounded text-xs h-16 resize-none leading-relaxed" data-idx="${i}" data-key="note">${item.note}</textarea>
+                    `;
+                    c.appendChild(block);
+                });
+
+                // イベントバインド
+                c.querySelectorAll('.item-field').forEach(el => {
+                    el.addEventListener('input', e => { 
+                        state.items[+e.target.dataset.idx][e.target.dataset.key] = e.target.value; 
+                        if (e.target.tagName === 'TEXTAREA') {
+                            e.target.style.height = 'auto';
+                            e.target.style.height = e.target.scrollHeight + 'px';
+                        }
+                        updatePreview(); 
+                    });
+                });
+                c.querySelectorAll('.btn-del-item').forEach(el => {
+                    el.addEventListener('click', e => { 
+                        state.items.splice(+e.currentTarget.dataset.idx, 1); 
+                        renderItemsForm(); 
+                        updatePreview(); 
+                    });
+                });
+                
+                c.querySelectorAll('textarea').forEach(ta => {
+                    ta.style.height = 'auto';
+                    ta.style.height = ta.scrollHeight + 'px';
+                });
+
+                if (typeof lucide !== 'undefined') lucide.createIcons();
+            }
+
+            function syncFormInputs() { 
+                Object.keys(state).forEach(k => { 
+                    if (k === 'items') return; 
+                    const el = document.querySelector(`[data-field="${k}"]`); 
+                    if (el) el.value = state[k]; 
+                }); 
+                document.querySelectorAll('textarea.field-input').forEach(ta => { 
+                    ta.style.height = 'auto'; 
+                    ta.style.height = ta.scrollHeight + 'px'; 
+                }); 
+            }
+            
+            function updatePreviewField(field) { 
+                document.querySelectorAll(`[data-view="${field}"]`).forEach(el => el.innerText = state[field]); 
+            }
+
+            // updatePreview: itemsの動的生成 → autoAdjustDensity
+            function updatePreview() {
+                Object.keys(state).forEach(k => { if (k !== 'items') updatePreviewField(k); });
+
+                const pc = document.getElementById('items-container-preview');
+                if (pc) {
+                    pc.innerHTML = '';
+                    state.items.forEach((item, i) => {
+                        const isLast = i === state.items.length - 1;
+                        const row = document.createElement('div');
+                        // flex-grow で行が均等に広がるようにする
+                        row.className = `flex flex-grow min-h-[60px] text-[14px] ${isLast ? '' : 'border-b border-slate-200'}`;
+                        
+                        // 評価の色分け（S:ゴールド系, A:青系, B:緑系, C:オレンジ系, それ以外:グレー系）
+                        let gradeClass = "text-slate-700 bg-slate-100";
+                        const g = (item.grade || '').toUpperCase();
+                        if (g === 'S' || g === '5') gradeClass = "text-amber-700 bg-amber-100";
+                        else if (g === 'A' || g === '4') gradeClass = "text-blue-700 bg-blue-100";
+                        else if (g === 'B' || g === '3') gradeClass = "text-emerald-700 bg-emerald-100";
+                        else if (g === 'C' || g === '2') gradeClass = "text-orange-700 bg-orange-100";
+
+                        row.innerHTML = `
+                            <div class="w-1/4 border-r border-slate-200 px-4 py-3 font-bold text-slate-700 flex items-center justify-center text-center bg-slate-50 shrink-0 break-words">${item.subject}</div>
+                            <div class="w-24 border-r border-slate-200 px-2 py-3 flex items-center justify-center shrink-0">
+                                <span class="w-10 h-10 rounded-full flex items-center justify-center font-black text-xl ${gradeClass}">${item.grade}</span>
+                            </div>
+                            <div class="flex-1 px-5 py-3 text-slate-700 flex items-center whitespace-pre-wrap leading-[1.8] shrink-0">${item.note}</div>
+                        `;
+                        pc.appendChild(row);
+                    });
+                }
+
+                autoAdjustDensity();
+            }
+
+            // Auto-Density: 1ページに収める自動縮小
+            function autoAdjustDensity() {
+                document.querySelectorAll('.pdf-page').forEach(page => {
+                    const inner = page.querySelector('.page-inner');
+                    if (!inner) return;
+                    const safeH = page.clientHeight; // フッターがないので全高が安全圏
+                    
+                    // 測定のために一時的に flex-grow/h-full を解除
+                    inner.style.height = 'auto';
+                    inner.style.transform = '';
+                    inner.style.width = '';
+                    inner.style.marginLeft = '';
+                    inner.style.fontSize = ''; 
+                    inner.style.lineHeight = '';
+                    inner.querySelectorAll('.density-gap').forEach(el => el.style.gap = '');
+                    inner.querySelectorAll('.density-pad').forEach(el => el.style.padding = '');
+                    
+                    let scale = 1.0;
+                    // 第1段階: フォントサイズ縮小
+                    while (inner.scrollHeight > safeH && scale > 0.7) {
+                        scale -= 0.02;
+                        inner.style.fontSize = `${scale}em`;
+                        inner.style.lineHeight = `${Math.max(1.2, 1.8 * scale)}`;
+                        inner.querySelectorAll('.density-gap').forEach(el => {
+                            el.style.gap = `${Math.max(4, parseFloat(getComputedStyle(el).gap) * scale)}px`;
+                        });
+                        inner.querySelectorAll('.density-pad').forEach(el => {
+                            const orig = parseFloat(getComputedStyle(el).padding);
+                            el.style.padding = `${Math.max(12, orig * scale)}px`;
+                        });
+                    }
+                    
+                    // 第2段階: transform 縮小
+                    if (inner.scrollHeight > safeH) {
+                        const finalScale = safeH / inner.scrollHeight;
+                        inner.style.transform = `scale(${finalScale})`;
+                        inner.style.transformOrigin = 'top center';
+                        inner.style.width = `${100 / finalScale}%`;
+                        inner.style.marginLeft = `${(100 - 100 / finalScale) / 2}%`;
+                    }
+                    
+                    // 測定終わったら h-full を戻す
+                    inner.style.height = '';
+                });
+            }
+            
+            document.fonts.ready.then(() => autoAdjustDensity());
+
+            function updateZoomUI() {
+                const pages = document.querySelectorAll('.pdf-page');
+                const containers = document.querySelectorAll('.capture-area-container');
+                const pw = currentPageSize.w, ph = currentPageSize.h;
+                pages.forEach(el => el.style.transform = `scale(${currentScale})`);
+                containers.forEach(c => {
+                    c.style.width = `${pw * currentScale}px`;
+                    c.style.height = `${ph * currentScale}px`;
+                });
+                document.getElementById('zoom-level-text').innerText = `${Math.round(currentScale * 100)}%`;
+            }
+
+            function adjustZoom(newScale) {
+                const pc = document.getElementById('preview-container');
+                const pw = currentPageSize.w, ph = currentPageSize.h;
+                if (!pc) { currentScale = newScale; updateZoomUI(); return; }
+                const totalH = ph * document.querySelectorAll('.pdf-page').length;
+                const cx = (pc.scrollLeft + pc.clientWidth / 2) / (pw * currentScale);
+                const cy = (pc.scrollTop + pc.clientHeight / 2) / (totalH * currentScale);
+                currentScale = newScale;
+                updateZoomUI();
+                pc.scrollLeft = cx * pw * currentScale - pc.clientWidth / 2;
+                pc.scrollTop = cy * totalH * currentScale - pc.clientHeight / 2;
+            }
+
+            function fitToScreen() {
+                const c = document.getElementById('preview-container');
+                if (!c) return;
+                const pw = currentPageSize.w, ph = currentPageSize.h;
+                currentScale = Math.max(0.1, Math.min((c.clientWidth - 20) / pw, (c.clientHeight - 40) / ph, 1.0));
+                updateZoomUI();
+            }
+
+            function generateCleanSource() {
+                const dc = document.documentElement.cloneNode(true);
+                dc.querySelectorAll('script').forEach(s => { 
+                    const src = s.getAttribute('src') || '', id = s.getAttribute('id'); 
+                    if (!(src.includes('tailwindcss.com') || src.includes('lucide') || src.includes('jspdf') || src.includes('html-to-image')) && id !== 'main-script') s.remove(); 
+                });
+                dc.querySelectorAll('style').forEach(s => { 
+                    const t = s.textContent || ''; 
+                    if (t.includes('.pdf-page') || t.includes('.preview-wrapper') || t.includes('.floating-zoom') || t.includes('.pdf-overlay') || t.includes('.pdf-spinner') || t.includes('--page-w') || t.includes('.watermark')) return; 
+                    if (t.includes('--tw-') || t.includes('interaction') || t.includes('::backdrop')) s.remove(); 
+                });
+                dc.removeAttribute('style'); 
+                const body = dc.querySelector('body'); 
+                if (body) body.removeAttribute('style');
+                
+                const db = dc.querySelector('#downloadBtnText'); if (db) db.innerText = 'PDF保存';
+                const bd = dc.querySelector('#btn-download'); if (bd) bd.disabled = false;
+                const n = dc.querySelector('#notification'); if (n) n.classList.add('hidden');
+                const ov = dc.querySelector('#pdf-overlay'); if (ov) ov.classList.remove('active');
+
+                // Lucide SVG → <i> タグに復元
+                dc.querySelectorAll('svg[data-lucide]').forEach(svg => {
+                    const i = document.createElement('i');
+                    i.setAttribute('data-lucide', svg.getAttribute('data-lucide'));
+                    const cls = svg.getAttribute('class'); 
+                    if (cls) i.setAttribute('class', cls.replace(/lucide\s*lucide-[\w-]+\s*/g, '').trim());
+                    svg.replaceWith(i);
+                });
+
+                // インラインスタイル除去
+                dc.querySelectorAll('.pdf-page, .page-inner, .capture-area-container, .density-pad, .density-gap').forEach(el => el.removeAttribute('style'));
+
+                // 動的コンテンツクリア
+                const sc = dc.querySelector('#items-container'); if (sc) sc.innerHTML = '';
+                const pcc = dc.querySelector('#items-container-preview'); if (pcc) pcc.innerHTML = '';
+
+                let src = "<!DOCTYPE html>\n" + dc.outerHTML;
+                src = src.replace(/\/\* __INJECTED_DATA_START__ \*\/[\s\S]*?\/\* __INJECTED_DATA_END__ \*\//, `/* __INJECTED_DATA_START__ */ const __EMBEDDED_DATA__ = ${JSON.stringify(state)}; /* __INJECTED_DATA_END__ */`);
+                return src;
+            }
+
+            function handleOpenNewTab() {
+                const src = generateCleanSource();
+                const blobUrl = URL.createObjectURL(new Blob([src], { type: 'text/html' }));
+                const newTab = window.open(blobUrl, '_blank');
+                if (!newTab || newTab.closed || typeof newTab.closed === 'undefined') {
+                    URL.revokeObjectURL(blobUrl); return;
+                }
+                setTimeout(() => URL.revokeObjectURL(blobUrl), 3000);
+                showNotification('別タブで開きました', 'success');
+            }
+
+            async function handleCopyCode() {
+                const s = generateCleanSource();
+                try { 
+                    await navigator.clipboard.writeText(s); 
+                    showNotification('クリーンなコードをコピーしました！', 'success'); 
+                } catch (e) { 
+                    try { 
+                        const t = document.createElement("textarea"); 
+                        t.value = s; 
+                        t.style.cssText = "position:fixed;left:-9999px"; 
+                        document.body.appendChild(t); 
+                        t.select(); 
+                        document.execCommand("copy"); 
+                        document.body.removeChild(t); 
+                        showNotification('コードをコピーしました', 'success'); 
+                    } catch (e2) { 
+                        showNotification('コピーに失敗しました', 'error'); 
+                    } 
+                }
+            }
+
+            async function handleDownloadPDF() {
+                const btn = document.getElementById('btn-download'), txt = document.getElementById('downloadBtnText');
+                const overlay = document.getElementById('pdf-overlay');
+                const pc = document.getElementById('preview-container');
+                if (btn.disabled) return; 
+                btn.disabled = true; 
+                txt.innerText = '生成中...';
+                overlay.classList.add('active');
+                if (pc) pc.style.overflow = 'hidden';
+
+                try {
+                    await document.fonts.ready;
+                    
+                    // フォント適用と描画の完了を確実にするため待機
+                    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                    await new Promise(r => setTimeout(r, 100));
+
+                    const pages = document.querySelectorAll('.pdf-page');
+                    const pw = currentPageSize.w, ph = currentPageSize.h;
+                    const orient = currentPageSize.orient || 'p';
+                    const pdf = new jspdf.jsPDF({ orientation: orient, unit: 'mm', format: currentPageSize.pdf });
+                    const mmW = currentPageSize.mmW, mmH = currentPageSize.mmH;
+                    
+                    for (let i = 0; i < pages.length; i++) {
+                        if (i > 0) pdf.addPage();
+                        let canvas;
+                        try { 
+                            canvas = await htmlToImage.toCanvas(pages[i], { 
+                                pixelRatio: 3, 
+                                quality: 0.95, 
+                                backgroundColor: '#ffffff', 
+                                width: pw, 
+                                height: ph, 
+                                skipFonts: false, 
+                                preferredFontFormat: 'woff2', 
+                                style: { transform: 'none', boxShadow: 'none' } 
+                            }); 
+                        }
+                        catch (ce) { 
+                            console.error(`Page ${i + 1} capture failed:`, ce); 
+                            throw new Error(`ページ${i + 1}の画像キャプチャに失敗しました。`); 
+                        }
+                        const imgData = canvas.toDataURL('image/jpeg', 0.9);
+                        pdf.addImage(imgData, 'JPEG', 0, 0, mmW, mmH, undefined, 'FAST');
+                    }
+                    
+                    const cs = generateCleanSource();
+                    const enc = safeBase64Encode(JSON.stringify({ data: state, sourceCode: cs, appId: APP_ID }));
+                    const blob = new Blob([pdf.output('arraybuffer'), new TextEncoder().encode(`\n[START_FULL_DATA]${enc}[END_FULL_DATA]\n`)], { type: 'application/pdf' });
+                    const link = document.createElement('a'); 
+                    link.href = URL.createObjectURL(blob);
+                    
+                    // ファイル名を動的生成
+                    const fileNameStr = state.studentName ? `成績通知書_${state.studentName.replace(/\s+/g, '')}` : '成績通知書';
+                    link.download = `${fileNameStr}.pdf`;
+                    
+                    link.click(); 
+                    URL.revokeObjectURL(link.href);
+                    showNotification('PDFを保存しました', 'success');
+                } catch (err) {
+                    console.error(err); 
+                    showNotification(err.message || 'エラーが発生しました', 'error');
+                } finally {
+                    overlay.classList.remove('active');
+                    if (pc) pc.style.overflow = '';
+                    btn.disabled = false; 
+                    txt.innerText = 'PDF保存';
+                }
+            }
+
+            async function handleFileUpload(e) {
+                const file = e.target.files[0]; if (!file) return;
+                const reader = new FileReader();
+                reader.onload = function () {
+                    try {
+                        const text = new TextDecoder().decode(new Uint8Array(reader.result));
+                        const sM = '[START_FULL_DATA]', eM = '[END_FULL_DATA]';
+                        const si = text.lastIndexOf(sM), ei = text.lastIndexOf(eM);
+                        if (si !== -1 && ei !== -1) {
+                            const payload = JSON.parse(safeBase64Decode(text.substring(si + sM.length, ei)));
+                            if (payload.sourceCode) {
+                                sessionStorage.setItem(RECOVERY_KEY, JSON.stringify({ data: payload.data }));
+                                const blobUrl = URL.createObjectURL(new Blob([payload.sourceCode], { type: 'text/html' }));
+                                const newTab = window.open(blobUrl, '_blank');
+                                if (!newTab || newTab.closed || typeof newTab.closed === 'undefined') {
+                                    URL.revokeObjectURL(blobUrl); return;
+                                }
+                                setTimeout(() => URL.revokeObjectURL(blobUrl), 3000);
+                                showNotification('別タブで復元しました', 'success');
+                            } else if (payload.data) {
+                                state = { ...state, ...payload.data }; 
+                                syncFormInputs(); 
+                                renderItemsForm(); 
+                                updatePreview();
+                                showNotification('データを復元しました', 'success');
+                            }
+                        } else { showNotification('復元用データが見つかりません', 'error'); }
+                    } catch (err) { console.error('Restore error:', err); showNotification('読み込みエラー', 'error'); }
+                };
+                reader.readAsArrayBuffer(file); e.target.value = '';
+            }
+
+            function showNotification(msg, type = 'success') {
+                const el = document.getElementById('notification'), icon = document.getElementById('notification-icon');
+                document.getElementById('notification-message').innerText = msg;
+                el.classList.remove('hidden', 'bg-red-600', 'bg-slate-900');
+                el.classList.add(type === 'error' ? 'bg-red-600' : 'bg-slate-900');
+                if (icon) { 
+                    icon.setAttribute('data-lucide', type === 'error' ? 'alert-triangle' : 'check-circle'); 
+                    icon.setAttribute('class', `w-5 h-5 ${type === 'error' ? 'text-red-300' : 'text-green-400'}`); 
+                    if (typeof lucide !== 'undefined') lucide.createIcons({root: el}); 
+                }
+                el.classList.remove('hidden');
+                setTimeout(() => el.classList.add('hidden'), 4000);
+            }
+
+            init();
+        })();
+    </script>
+</body>
+</html>
